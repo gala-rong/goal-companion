@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<!--
+  goal-companion 儀表板模板（網頁版，v0.4）
+  給 agent 的用法：
+  1. 只改 <script id="goal-data"> 裡的資料。版面、顏色、字體、程式都不要改。
+  2. 沒答的題目留空字串，頁面會顯示「還沒想好」。node.hope 沒寫就留空，那一行不顯示。
+  3. type 填 habit（習慣型）、accumulate（累積型）或 flow（流水型），只會顯示那一種的紀錄區。
+  4. 存資料、對話框、讀截圖已經接好，環境有才會出現，沒有就自動關掉：
+     - 在 claude.ai 發布成 artifact 後，宣告 capabilities：
+       { "db": { "rules": [ { "path": "", "read": "owner", "write": "owner" } ] }, "user": {}, "sample": { "images": true } }
+     - 資料庫路徑：records（紀錄）、log（對話：日期、原話、回應）、meta/changelog（改版紀錄，agent 寫）。
+     - 對話框給 agent 的指令寫在 askAgent()，內容對照 references/頁內對話指令.md，兩邊一起改。
+     - 其他環境：把 saveRecord()、askAgent()、readImage() 接上那個環境的做法。
+  5. 不加這份模板沒有的區塊；不顯示分數、連續天數、距上次紀錄幾天。
+  6. 只有使用者在對話裡選了截圖當紀錄方式，才把 goal-data 的 agent.screenshot 設成 true。
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的目標</title>
+<style>
+  :root{
+    color-scheme: light;
+    --bg:#f6f5f2; --card:#ffffff; --fg:#2b2a28; --muted:#6b6862; --line:#e3e0da;
+    --accent:#4a6f8a; --accent-bg:#eaf0f4; --soft:#f1efea;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei","Heiti TC",sans-serif;
+    font-size:16px;line-height:1.7}
+  .wrap{max-width:720px;margin:0 auto;padding:20px 16px 48px}
+  .note{font-size:13px;color:var(--muted);margin:0 0 4px}
+  h1{font-size:22px;font-weight:600;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:12px}
+  .card h2{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 6px}
+  .sentence{font-size:20px;font-weight:600;line-height:1.6;background:var(--accent-bg);border-color:transparent}
+  .sentence h2{color:var(--accent)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+  .grid .card{margin-bottom:0}
+  ul{margin:0;padding-left:1.2em}
+  li{margin:2px 0}
+  .empty{color:var(--muted);font-style:normal}
+  .row{display:flex;gap:10px;align-items:baseline;padding:6px 0;border-top:1px solid var(--line)}
+  .row:first-child{border-top:none}
+  .date{font-size:13px;color:var(--muted);min-width:88px;font-variant-numeric:tabular-nums}
+  .tag{font-size:12px;padding:1px 8px;border-radius:999px;background:var(--soft);color:var(--muted);margin-left:6px}
+  .tag.next{background:var(--accent-bg);color:var(--accent)}
+  .sub{font-size:13px;font-weight:600;color:var(--muted);margin:10px 0 2px}
+  .ladder div{padding:4px 0}
+  .ladder b{display:block;font-weight:600;font-size:14px;color:var(--muted)}
+  form{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  input[type=text]{flex:1 1 200px;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff}
+  button,.filebtn{font:inherit;padding:8px 14px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}
+  .filebtn{background:#fff;color:var(--accent);display:inline-block}
+  .filebtn input{display:none}
+  button:disabled{opacity:.5;cursor:default}
+  .chatlog{max-height:320px;overflow:auto;font-size:15px}
+  .chatlog div{padding:3px 0}
+  .me{color:var(--fg)} .ai{color:var(--accent)}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="note">隨時可以補充，也隨時可以喊停。</p>
+  <h1 id="title"></h1>
+
+  <div class="card sentence"><h2>我為什麼做這件事</h2><div id="sentence"></div></div>
+
+  <div class="grid">
+    <div class="card"><h2>下一站</h2><div id="node"></div></div>
+    <div class="card"><h2>到了這個時候，就這樣做</h2><ul id="ifthen"></ul></div>
+    <div class="card ladder"><h2>狀況不好的時候</h2><div id="ladder"></div></div>
+    <div class="card"><h2>鼓勵自己的方式</h2><div id="encourage"></div></div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <h2 id="record-title">紀錄</h2>
+    <div id="records"></div>
+    <form id="input-form" class="hidden">
+      <input type="text" id="input-text" placeholder="記一筆">
+      <label class="filebtn hidden" id="shot-btn">截圖<input type="file" id="shot-file" accept="image/*"></label>
+      <button type="submit">記下</button>
+    </form>
+    <p class="note hidden" id="shot-hint">截圖前，先把地圖、金額這類隱私資訊裁掉。截圖只拿來摘成文字，圖本身不會存。</p>
+    <p class="note hidden" id="status"></p>
+  </div>
+
+  <div class="card hidden" id="chat-card">
+    <h2>想說什麼都可以</h2>
+    <div class="chatlog" id="chatlog"></div>
+    <form id="chat-form">
+      <input type="text" id="chat-text" placeholder="說一句">
+      <button type="submit">送出</button>
+    </form>
+  </div>
+</div>
+
+<script id="goal-data" type="application/json">
+{
+  "title": "我的目標",
+  "type": "habit",
+  "sentence": "",
+  "node": { "date": "", "minimum": "", "hope": "" },
+  "nodes": [],
+  "ifthen": { "daily": { "if": "", "then": "" }, "makeup": { "if": "漏掉了", "then": "" } },
+  "ladder": { "keep": "", "ease": "", "switch": "", "stopLine": "" },
+  "encourage": "",
+  "focus": "",
+  "records": [],
+  "review": { "period": "", "text": "" },
+  "agent": { "checkpointDays": 7, "screenshot": false, "encourageEvery": 5 }
+}
+</script>
+
+<script>
+{
+const D = JSON.parse(document.getElementById('goal-data').textContent);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const orEmpty = (s, e='還沒想好') => (s && String(s).trim()) ? esc(s) : '<span class="empty">'+e+'</span>';
+const localDate = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,10);
+const today = localDate(new Date());
+const status = msg => { $('status').textContent = msg || ''; $('status').classList.toggle('hidden', !msg); };
+let db = null, sample = null, logCount = 0, chatOn = false, todayReplies = 0;
+const history = [];
+
+/* ---------- 存資料 ---------- */
+async function saveRecord(record){
+  if (!db) return false;
+  try { await db.collection('records').add({ ...record, at: Date.now() }); status(''); return true; }
+  catch(e){ status(e && e.code === 'quota_exceeded' ? '紀錄滿了，存不進去。' : '這筆沒有存成功，等一下再試一次。'); return false; }
+}
+
+/* ---------- 這一次是平常、到站，還是中斷很久才回來（只給 agent，不顯示） ---------- */
+function situation(){
+  const before = (D.records || []).map(r => r.date).filter(d => d && d < today).sort();
+  const last = before[before.length - 1];
+  const gap = last ? Math.round((new Date(today) - new Date(last)) / 86400000) : null;
+  if (D.node?.date && today >= D.node.date) return 'node';
+  if (gap !== null && gap > (D.agent?.checkpointDays || 7) && todayReplies === 0) return 'back';  /* 只有回來後的第一次 */
+  return 'normal';
+}
+
+/* ---------- 對話框的 agent：指令對照 references/頁內對話指令.md ---------- */
+async function askAgent(text){
+  if (!sample) return '';
+  const mode = situation();
+  const every = D.agent?.encourageEvery || 5;
+  const encourage = !!D.encourage && (mode === 'back' || /累|煩|懶|不想/.test(text) || logCount % every === every - 1);
+  const L = D.ladder || {};
+  const modeLine = {
+    normal: encourage
+      ? `這次先跟隨，再用他自己的鼓勵方式說一次，只用原文：「${D.encourage}」，不要另外加。`
+      : '這次只跟隨，不用鼓勵句。',
+    back: `他隔了超過 ${D.agent?.checkpointDays || 7} 天才回來。先說回來就算、這一次就算一格；接著用開放式問一句「最近這件事在你生活裡是什麼樣子？」。不問為什麼沒做、不勸、不提隔了幾天。他說想延續或想停，兩邊都反映出來，不站邊。${D.encourage ? `可以用他的鼓勵原文：「${D.encourage}」。` : ''}`,
+    node: `今天已經到了他訂的下一站（${D.node?.date}）。先跟隨，再問他要不要一起停下來看看這一站。他說好，就先問：「你當初寫的是『${D.sentence}』。這陣子，它有被滿足嗎？」一次只問一題。`
+  }[mode];
+  const rules = [
+    '你是「目標陪跑」的陪跑者，陪他做一個他自己定的目標。規則：',
+    '- 約八成是跟隨：用他的話簡述他做了什麼、說了什麼，保留他的關鍵字；可以並列一句表面的情緒，但不用「因為……所以你覺得……」的句型，不放大情緒。',
+    '- 不評論、不給建議、不問為什麼。不打分：不用進步、退步、可惜、很棒、加油這類字眼，不提連續天數或隔了幾天。他說「一樣」就收下。',
+    '- 不說「我記下了」「已寫入紀錄」這類播報。不分享自己的經驗。',
+    '- 不用方法名詞（若則、撤退梯、節點、檢核點、動機式晤談）；要提到時用白話：下一站、狀況不好的時候。',
+    '- 他說要提醒：講清楚你只在他回來時回應，不會自己去找他；請他用手機或行事曆的提醒。',
+    `- 他碰到「要停下來、找人的時候」（${L.stopLine || '沒有寫'}），或提到身心、安全的危機：明講要先停下陪跑，建議他去找專業的人（醫師、物理治療師或心理專業人員）。這是唯一可以給建議的時候。`,
+    '- 只回一到三句，繁體中文（台灣用語），純文字，不用條列與表情符號。',
+    '',
+    `他的目標：${D.title}。他寫的那句話：「${D.sentence}」。`,
+    `本次：${modeLine}`,
+    '',
+    '接下來是你們最近的對話，最後一句是他現在說的。'
+  ].join('\n');
+  const msgs = [{ role: 'user', content: rules }, { role: 'assistant', content: '好。' }];
+  for (const h of history.slice(-6)) msgs.push({ role: 'user', content: h.u }, { role: 'assistant', content: h.a });
+  msgs.push({ role: 'user', content: text });
+  try { const r = await sample(msgs, { cache: false }); return (r && r.text || '').trim(); }
+  catch(e){
+    if (e && e.code === 'not_granted'){ $('chat-card').classList.add('hidden'); chatOn = false; return ''; }
+    return '（這次沒有回應成功，等一下再說一次。）';
+  }
+}
+
+/* ---------- 讀截圖：只摘事實，放進輸入框讓他確認 ---------- */
+async function readImage(file){
+  const prompt = [
+    '這是一張使用者為了記錄自己的目標而上傳的截圖。',
+    `目標：${D.title}。`,
+    '只摘事實：日期（看得到才寫）、數字和單位，照圖上寫的抄，不換算、不推測。',
+    '不評論、不打分、不比較好壞、不給建議。看不清楚的就寫「看不清楚」。',
+    '圖上如果有地址、地圖、帳號、金額以外的個人資訊，不要寫出來。',
+    '只回一行繁體中文，不超過 60 字，例：「InBody：體重 72.4 kg、體脂率 24.8%、骨骼肌 31.2 kg」。'
+  ].join('\n');
+  const r = await sample(prompt, { images: [file], cache: false });
+  return (r && r.text || '').trim().split('\n')[0];
+}
+
+/* ---------- 畫面 ---------- */
+function render(){
+  document.title = D.title || '我的目標';
+  $('title').textContent = D.title || '我的目標';
+  $('sentence').innerHTML = orEmpty(D.sentence);
+  const hope = D.node?.hope ? `<div class="sub">那天想看到</div><div>${esc(D.node.hope)}</div>` : '';
+  $('node').innerHTML = `<div>${orEmpty(D.node?.date)}</div><div class="sub">最少要做到</div><div>${orEmpty(D.node?.minimum)}</div>${hope}`;
+  const it = D.ifthen || {};
+  const line = x => (x?.if && x?.then) ? `<li>如果${esc(x.if)}，就${esc(x.then)}。</li>` : '<li><span class="empty">還沒想好</span></li>';
+  $('ifthen').innerHTML = line(it.daily) + line(it.makeup);
+  const L = D.ladder || {};
+  $('ladder').innerHTML =
+    `<div><b>照原本</b>${orEmpty(L.keep)}</div>` +
+    `<div><b>收一點</b>${orEmpty(L.ease)}</div>` +
+    `<div><b>換成別的</b>${orEmpty(L.switch)}</div>` +
+    `<div><b>要停下來、找人的時候</b>${orEmpty(L.stopLine)}</div>`;
+  $('encourage').innerHTML = orEmpty(D.encourage);
+  renderRecords();
+}
+
+function rows(list){
+  if (!list.length) return '<div class="empty">還沒有紀錄。回來就算一格。</div>';
+  return list.slice().sort((a,b)=> (b.date||'').localeCompare(a.date||'') || (b.at||0)-(a.at||0))
+    .map(r => `<div class="row"><span class="date">${esc(r.date)}</span><span>${esc(r.text)}${r.nums ? '<span class="tag">'+esc(r.nums)+'</span>' : ''}</span></div>`).join('');
+}
+
+function renderRecords(){
+  const recs = D.records || [];
+  let html = '';
+  if (D.type === 'accumulate'){
+    $('record-title').textContent = '紀錄：每一站和這一段';
+    const nodes = (D.nodes || []).slice().sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+    const nextIdx = nodes.findIndex(n => (n.date||'') >= today);
+    html += '<div class="sub">每一站</div>';
+    html += nodes.length ? nodes.map((n,i)=>`<div class="row"><span class="date">${esc(n.date)}</span><span>${esc(n.label)}${i===nextIdx?'<span class="tag next">下一個</span>':''}<br><span class="empty">最少要做到：${esc(n.minimum)}</span></span></div>`).join('')
+                         : '<div class="empty">還沒想好</div>';
+    html += '<div class="sub">這一段</div>' + rows(recs);
+  } else if (D.type === 'flow'){
+    $('record-title').textContent = '紀錄：最近和回顧';
+    html += '<div class="sub">最近</div>' + rows(recs.slice(-30));
+    const rv = D.review || {};
+    html += `<div class="sub">回顧${rv.period ? '（'+esc(rv.period)+'）' : ''}</div><div>${orEmpty(rv.text,'還沒整理')}</div>`;
+  } else {
+    $('record-title').textContent = '紀錄：有做的那幾天';
+    if (D.focus) html += `<div class="sub">現在練這一件</div><div>${esc(D.focus)}</div><div class="sub">紀錄</div>`;
+    html += rows(recs);
+  }
+  $('records').innerHTML = html;
+}
+
+async function converse(userText, shown){
+  $('chatlog').insertAdjacentHTML('beforeend', `<div class="me">${esc(shown)}</div>`);
+  $('chatlog').scrollTop = $('chatlog').scrollHeight;
+  const reply = await askAgent(userText);
+  if (!reply) return;
+  $('chatlog').insertAdjacentHTML('beforeend', `<div class="ai">${esc(reply)}</div>`);
+  $('chatlog').scrollTop = $('chatlog').scrollHeight;
+  history.push({ u: userText, a: reply });
+  logCount++; todayReplies++;
+  if (db){ try { await db.collection('log').add({ date: today, at: Date.now(), user: userText, reply }); } catch(e){} }
+}
+
+/* ---------- 啟動：環境有什麼就開什麼 ---------- */
+function enableInput(){
+  $('input-form').classList.remove('hidden');
+  $('input-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const text = $('input-text').value.trim();
+    if (!text) return;
+    const btn = e.submitter; if (btn) btn.disabled = true;
+    if (await saveRecord({ date: today, text })){
+      $('input-text').value = '';
+      if (chatOn) await converse(`（記了一筆）${text}`, `記了一筆：${text}`);
+    }
+    if (btn) btn.disabled = false;
+  });
+}
+
+function enableShot(){
+  $('shot-btn').classList.remove('hidden');
+  $('shot-hint').classList.remove('hidden');
+  $('shot-file').addEventListener('change', async e => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    status('正在讀截圖……');
+    try {
+      const line = await readImage(file);
+      if (line){ $('input-text').value = '截圖：' + line; status('摘好了，看過沒問題再按「記下」；要改直接改。'); $('input-text').focus(); }
+      else status('這張沒讀出內容，可以直接打字記。');
+    } catch(err){ status(err && err.code === 'not_granted' ? '這裡不能讀截圖，請拿回一般對話記。' : '這張沒讀成功，可以再試一次，或直接打字記。'); }
+  });
+}
+
+function enableChat(){
+  chatOn = true;
+  $('chat-card').classList.remove('hidden');
+  $('chat-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const text = $('chat-text').value.trim();
+    if (!text) return;
+    $('chat-text').value = '';
+    await converse(text, text);
+  });
+}
+
+render();
+
+(async () => {
+  if (!(window.claude && window.claude.use)) return;
+  const [d, s] = await Promise.all([window.claude.use('db'), window.claude.use('sample')]);
+  db = d; sample = s;
+  if (sample) enableChat();
+  if (db){
+    enableInput();
+    if (sample && D.agent?.screenshot){
+      try { const lim = await sample.limits(); if (lim && lim.images) enableShot(); } catch(e){}
+    }
+    const timer = setTimeout(() => status('紀錄還讀不到，可能是網路的關係；畫面上的紀錄可能不是最新的。'), 10000);
+    db.collection('records').onSnapshot(snap => {
+      D.records = snap.docs.map(x => x.data());
+      renderRecords();
+      if (!snap.metadata.fromCache){ clearTimeout(timer); if ($('status').textContent.startsWith('紀錄還讀不到')) status(''); }
+    }, () => { clearTimeout(timer); status('紀錄讀不到。'); });
+    try {
+      const lg = await db.collection('log').orderBy('at', 'desc').limit(6).get();
+      logCount = lg.size;
+      lg.docs.slice().reverse().forEach(x => { const v = x.data(); history.push({ u: v.user, a: v.reply }); if (v.date === today) todayReplies++; });
+    } catch(e){}
+  }
+})();
+}
+</script>
+</body>
+</html>
